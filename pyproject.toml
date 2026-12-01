@@ -1,7 +1,7 @@
 [project]
 name = "pixel2glyph"
 version = "0.1.0"
-description = "Add your description here"
+description = "Desktop media player that renders video as colored ASCII"
 readme = "README.md"
 authors = [
     { name = "trinhtien48282-alt", email = "trinhtien48282@gmail.com" }
@@ -16,6 +16,14 @@ dependencies = [
 
 [project.scripts]
 pixel2glyph = "pixel2glyph.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]

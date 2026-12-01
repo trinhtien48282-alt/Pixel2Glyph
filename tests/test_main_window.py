@@ -71,7 +71,7 @@ def test_view_paints_glyphs_and_survives_resize(qapp: QApplication) -> None:
     assert any(
         image.pixelColor(x, y).red() > 100 for x in range(0, 640, 3) for y in range(0, 360, 3)
     )
-    view.resize(300, 200)
-    assert view.grab().width() == 300
+    view.resize(400, 240)  # stay above the 320x180 minimum size
+    assert view.grab().width() == 400
     view.set_frame(None)
-    assert view.grab().width() == 300
+    assert view.grab().width() == 400

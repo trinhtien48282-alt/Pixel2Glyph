@@ -2,7 +2,7 @@
 
 Desktop media player that renders video as colored ASCII.
 
-**Status: Phase 0 (foundation).** Window, settings, logging. No media playback yet. See [ROADMAP.md](ROADMAP.md).
+**Status: Phase 1 (rendering engine).** Opens a still image and shows it as ASCII, colored or monochrome. No video or audio yet. See [ROADMAP.md](ROADMAP.md).
 
 ## Requirements
 
@@ -16,6 +16,12 @@ uv sync
 uv run pixel2glyph
 uv run pixel2glyph --debug    # also print debug logs to the terminal
 ```
+
+## Use
+
+- `File > Open File...` (Ctrl+O): open a PNG, JPEG, BMP, GIF (first frame), WebP or TIFF image.
+- `View > Monochrome`: switch between per-character color and a single green.
+- Grid is fixed at 160 columns; rows follow the viewport font's cell shape. Settings come in Phase 2.
 
 ## Test
 
@@ -38,8 +44,9 @@ If the settings file is corrupt, it is moved to `config.json.bak` and defaults a
 ```
 src/pixel2glyph/
   main.py          entry point
+  core/            rendering engine (NumPy + Pillow only, no Qt)
   gui/             Qt widgets and theme
-  utils/          config, logging, platform paths
+  utils/           config, logging, platform paths
 tests/
 ```
 

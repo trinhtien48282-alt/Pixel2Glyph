@@ -1,2 +1,3 @@
-def main() -> None:
-    print("Hello from pixel2glyph!")
+"""Pixel2Glyph: render video as colored ASCII."""
+
+__version__ = "0.1.0"

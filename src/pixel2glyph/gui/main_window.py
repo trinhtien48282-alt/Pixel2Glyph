@@ -1,13 +1,28 @@
-"""Main application window. Phase 0: shell only, no media yet."""
+"""Main application window. Phase 1: opens still images and shows them as glyphs."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 
 from pixel2glyph import __version__
+from pixel2glyph.core.character_mapper import CharsetName, get_glyphs
+from pixel2glyph.core.image_loader import ImageLoadError, load_image
+from pixel2glyph.core.renderer import OutputMode, aspect_rows, render
+from pixel2glyph.gui.video_view import VideoView
 from pixel2glyph.utils.config import AppConfig
+
+log = logging.getLogger(__name__)
+
+# Fixed until Phase 2 adds the settings dialog.
+DEFAULT_COLS = 160
+MONO_FOREGROUND = (74, 222, 128)
+IMAGE_FILTER = "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff);;All files (*)"
 
 
 class MainWindow(QMainWindow):
@@ -15,16 +30,22 @@ class MainWindow(QMainWindow):
 
     def __init__(self, config: AppConfig) -> None:
         super().__init__()
+        self._config = config
+        self._image: np.ndarray | None = None
         self.setWindowTitle(f"Pixel2Glyph {__version__}")
         self.setMinimumSize(480, 320)
         self.setGeometry(
             config.window_x, config.window_y, config.window_width, config.window_height
         )
 
-        label = QLabel("Pixel2Glyph\nNo media open.")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setCentralWidget(label)
+        self.video_view = VideoView()
+        self.setCentralWidget(self.video_view)
         self._build_menus()
+
+    def show_image(self, image: np.ndarray) -> None:
+        """Convert ``image`` (uint8 RGB, height x width x 3) and display it."""
+        self._image = image
+        self._render_current()
 
     def write_geometry_to(self, config: AppConfig) -> None:
         """Copy the current window rectangle into ``config``."""
@@ -36,19 +57,71 @@ class MainWindow(QMainWindow):
 
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
+        open_action = QAction("&Open File...", self)
+        open_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Open))
+        open_action.triggered.connect(self._open_file)
+        file_menu.addAction(open_action)
+        file_menu.addSeparator()
         exit_action = QAction("E&xit", self)
         exit_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Quit))
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
+
+        view_menu = self.menuBar().addMenu("&View")
+        self.monochrome_action = QAction("&Monochrome", self)
+        self.monochrome_action.setCheckable(True)
+        self.monochrome_action.toggled.connect(self._on_monochrome_toggled)
+        view_menu.addAction(self.monochrome_action)
 
         help_menu = self.menuBar().addMenu("&Help")
         about_action = QAction("&About Pixel2Glyph", self)
         about_action.triggered.connect(self._show_about)
         help_menu.addAction(about_action)
 
+    def _open_file(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(
+            self, "Open image", self._config.last_media_dir, IMAGE_FILTER
+        )
+        if not name:
+            return
+        path = Path(name)
+        self._config.last_media_dir = str(path.parent)
+        try:
+            image = load_image(path)
+        except ImageLoadError as exc:
+            log.exception("Could not open %s", path)
+            QMessageBox.warning(self, "Cannot open file", str(exc))
+            return
+        self.setWindowTitle(f"{path.name} - Pixel2Glyph {__version__}")
+        self.show_image(image)
+
+    def _on_monochrome_toggled(self, _checked: bool) -> None:
+        self._render_current()
+
+    def _render_current(self) -> None:
+        if self._image is None:
+            return
+        height, width, _ = self._image.shape
+        rows = aspect_rows(width, height, DEFAULT_COLS, self.video_view.cell_aspect)
+        mode = OutputMode.MONO if self.monochrome_action.isChecked() else OutputMode.COLOR
+        started = time.perf_counter()
+        frame = render(
+            self._image,
+            DEFAULT_COLS,
+            rows,
+            get_glyphs(CharsetName.EXTENDED),
+            mode=mode,
+            foreground=MONO_FOREGROUND,
+        )
+        log.debug(
+            "Rendered %dx%d image to %dx%d glyphs in %.1f ms",
+            width, height, DEFAULT_COLS, rows, (time.perf_counter() - started) * 1000,
+        )
+        self.video_view.set_frame(frame)
+
     def _show_about(self) -> None:
         QMessageBox.about(
             self,
             "About Pixel2Glyph",
-            f"Pixel2Glyph {__version__}\n\nRenders video as colored ASCII.\nWork in progress.",
+            f"Pixel2Glyph {__version__}\n\nRenders images as colored ASCII.\nWork in progress.",
         )

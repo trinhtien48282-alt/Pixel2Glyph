@@ -8,16 +8,16 @@ Update this section at the end of every phase.
 
 | Item | Status |
 |---|---|
-| Current phase | Phase 0: Project Foundation (not started) |
-| Completed phases | none |
-| In-progress phases | none |
-| Upcoming phases | 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 |
-| Latest release | none (pyproject version is `0.1.0` as a placeholder; no tagged release) |
+| Current phase | Phase 2: Rendering Settings (in progress) |
+| Completed phases | 0, 1 |
+| In-progress phases | 2 |
+| Upcoming phases | 3, 4, 5, 6, 7, 8, 9 |
+| Latest release | none tagged yet (Phases 0 and 1 are the content of v0.1.0, ready to tag) |
 
 | Phase | Release | Status |
 |---|---|---|
-| 0 Foundation | v0.1.0 (with 1) | [ ] |
-| 1 ASCII rendering engine | v0.1.0 | [ ] |
+| 0 Foundation | v0.1.0 (with 1) | [x] |
+| 1 ASCII rendering engine | v0.1.0 | [x] |
 | 2 Rendering settings | v0.2.0 | [ ] |
 | 3 Video decoding | v0.3.0 | [ ] |
 | 4 Playback and audio | v0.4.0 | [ ] |
@@ -112,26 +112,26 @@ Parallel opportunities (no architecture compromise):
 **Objective.** Runnable skeleton with logging, config persistence, test infrastructure.
 
 **Tasks**
-- [ ] Verify `uv sync` resolves all dependencies; fix version floors if not.
-- [ ] Add `pytest` as dev dependency group.
-- [ ] Create package layout: `core/`, `playback/`, `gui/`, `export/`, `utils/`, `tests/`, `assets/` (only directories needed now; others added in their phase).
-- [ ] Create `main.py` with `main()`; remove the stub from `__init__.py`; fix the script entry point.
-- [ ] `utils/logging.py`: rotating file log in platform log directory, console log in debug.
-- [ ] `utils/platform.py`: config and log directories (no hardcoded Fedora paths).
-- [ ] `utils/config.py`: typed `AppConfig` dataclass, JSON load and save, corrupt-file recovery (back up bad file, load defaults).
-- [ ] Minimal `MainWindow` (dark theme, menu skeleton with only working items).
-- [ ] Add `LICENSE`, `.gitignore`, README with install and run commands.
+- [x] Verify `uv sync` resolves all dependencies; fix version floors if not.
+- [x] Add `pytest` as dev dependency group.
+- [x] Create package layout: `core/`, `playback/`, `gui/`, `export/`, `utils/`, `tests/`, `assets/` (only directories needed now; others added in their phase).
+- [x] Create `main.py` with `main()`; remove the stub from `__init__.py`; fix the script entry point.
+- [x] `utils/logging.py`: rotating file log in platform log directory, console log in debug.
+- [x] `utils/platform.py`: config and log directories (no hardcoded Fedora paths).
+- [x] `utils/config.py`: typed `AppConfig` dataclass, JSON load and save, corrupt-file recovery (back up bad file, load defaults).
+- [x] Minimal `MainWindow` (dark theme, menu skeleton with only working items).
+- [x] Add `LICENSE`, `.gitignore`, README with install and run commands.
 
 **Technical considerations.** Use `QStandardPaths` or `platformdirs`-free stdlib logic; no new dependency. Window geometry saved on close. Atomic config write (write temp, rename).
 
 **Dependencies.** None.
 
 **Acceptance criteria**
-- [ ] `uv sync` exits 0.
-- [ ] `uv run pixel2glyph` opens a window and exits cleanly on close.
-- [ ] `uv run pytest` exits 0.
-- [ ] Config saved on exit is reloaded on next launch (window geometry equal).
-- [ ] A corrupted config file does not crash startup; a `.bak` copy exists afterwards.
+- [x] `uv sync` exits 0.
+- [x] `uv run pixel2glyph` opens a window and exits cleanly on close.
+- [x] `uv run pytest` exits 0.
+- [x] Config saved on exit is reloaded on next launch (window geometry equal).
+- [x] A corrupted config file does not crash startup; a `.bak` copy exists afterwards.
 
 **Testing.** Config round trip; invalid JSON recovery; unknown keys ignored; missing keys defaulted; path helpers return absolute paths.
 
@@ -142,26 +142,26 @@ Parallel opportunities (no architecture compromise):
 **Objective.** GUI-independent image-to-glyph engine plus efficient Qt display of a still image.
 
 **Tasks**
-- [ ] `core/character_mapper.py`: charsets Standard, Extended, Blocks, Binary, Custom; ordered by density; custom sets validated.
-- [ ] Density ordering: compute ordering from a rendered-glyph ink coverage measure for Extended and Custom; fixed order for the named sets.
-- [ ] `core/renderer.py`: resize to grid with cell-aspect correction; luminance; brightness-to-index mapping via lookup table; `GlyphFrame` output.
-- [ ] RGB preservation (per-cell color from resized image); monochrome mode with foreground and background.
-- [ ] Image loading with Pillow (still images).
-- [ ] `gui/video_view.py`: paint `GlyphFrame` with a glyph atlas; keep aspect on resize.
-- [ ] File > Open File for images.
-- [ ] Document the renderer API with docstrings.
+- [x] `core/character_mapper.py`: charsets Standard, Extended, Blocks, Binary, Custom; ordered by density; custom sets validated.
+- [x] Density ordering: compute ordering from a rendered-glyph ink coverage measure for Extended and Custom; fixed order for the named sets.
+- [x] `core/renderer.py`: resize to grid with cell-aspect correction; luminance; brightness-to-index mapping via lookup table; `GlyphFrame` output.
+- [x] RGB preservation (per-cell color from resized image); monochrome mode with foreground and background.
+- [x] Image loading with Pillow (still images).
+- [x] `gui/video_view.py`: paint `GlyphFrame` with a glyph atlas; keep aspect on resize.
+- [x] File > Open File for images.
+- [x] Document the renderer API with docstrings.
 
 **Technical considerations.** Vectorized NumPy only; no per-cell Python loops. Engine takes `cell_aspect` as a number. Cache atlas per font and size.
 
 **Dependencies.** Phase 0.
 
 **Acceptance criteria**
-- [ ] A synthetic horizontal gradient maps to non-decreasing density indices left to right.
-- [ ] A solid red image yields every cell color equal to (255, 0, 0) in color mode.
-- [ ] Output grid shape equals requested columns by rows for 100 random sizes.
-- [ ] Aspect-correct rows equal `round(cols * h / w * cell_aspect)` within 1.
-- [ ] A 160x90 grid converts a 1920x1080 frame in a recorded time (measured and logged, no target set).
-- [ ] The window shows the converted image and resizes without distortion.
+- [x] A synthetic horizontal gradient maps to non-decreasing density indices left to right.
+- [x] A solid red image yields every cell color equal to (255, 0, 0) in color mode.
+- [x] Output grid shape equals requested columns by rows for 100 random sizes.
+- [x] Aspect-correct rows equal `round(cols * h / w * cell_aspect)` within 1.
+- [x] A 160x90 grid converts a 1920x1080 frame in a recorded time (measured and logged, no target set). Recorded: about 5 ms per frame on the author's machine (test_renderer timing test).
+- [x] The window shows the converted image and resizes without distortion.
 
 **Testing.** Synthetic images: gradient, solid colors, checkerboard. Charset ordering, empty custom set rejected, single-character set works, grayscale and alpha images accepted.
 

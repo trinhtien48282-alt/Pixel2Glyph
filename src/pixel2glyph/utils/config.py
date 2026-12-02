@@ -1,8 +1,8 @@
 """Persistent application settings stored as JSON.
 
 Recovery rules: a file that is not valid JSON or not a JSON object is moved to
-``config.json.bak`` and defaults are used. A value with the wrong type falls
-back to its default. Unknown keys are ignored. Startup never fails on bad settings.
+``config.json.bak`` and defaults are used. A value with the wrong type or an
+out-of-range render setting falls back to its default. Unknown keys are ignored. Startup never fails on bad settings.
 """
 
 from __future__ import annotations
@@ -11,10 +11,11 @@ import json
 import logging
 import os
 import tempfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from pixel2glyph.core.settings import RenderSettings
 from pixel2glyph.utils.platform import config_dir
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ class AppConfig:
     window_width: int = 1100
     window_height: int = 700
     last_media_dir: str = ""
+    render: RenderSettings = field(default_factory=RenderSettings)
 
 
 def default_config_path() -> Path:
@@ -81,15 +83,21 @@ def _from_mapping(raw: dict[str, Any]) -> AppConfig:
     """Build settings from a parsed JSON object, defaulting bad or missing values."""
     defaults = AppConfig()
     values: dict[str, Any] = {}
-    for field in fields(AppConfig):
-        if field.name not in raw:
+    for item in fields(AppConfig):
+        if item.name not in raw:
             continue
-        value = raw[field.name]
-        expected = type(getattr(defaults, field.name))
+        value = raw[item.name]
+        if item.name == "render":
+            if isinstance(value, dict):
+                values["render"] = RenderSettings.from_mapping(value)
+            else:
+                log.warning("Invalid setting 'render'=%r; using defaults", value)
+            continue
+        expected = type(getattr(defaults, item.name))
         if type(value) is expected:
-            values[field.name] = value
+            values[item.name] = value
         else:
-            log.warning("Invalid setting %r=%r; using default", field.name, value)
+            log.warning("Invalid setting %r=%r; using default", item.name, value)
     return AppConfig(**values)
 
 

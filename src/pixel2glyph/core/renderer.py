@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 
 import numpy as np
-from PIL import Image
 
-RGB = tuple[int, int, int]
+from pixel2glyph.core.adjust import adjust
+from pixel2glyph.core.color import palette_for, sample_cells
+from pixel2glyph.core.dither import dither_levels, dither_palette
+from pixel2glyph.core.settings import OutputMode, RenderSettings, RGB
 
-
-class OutputMode(StrEnum):
-    """How glyph colors are chosen."""
-
-    COLOR = "color"
-    MONO = "mono"
+__all__ = ["GlyphFrame", "OutputMode", "aspect_rows", "fit_grid", "render"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -58,44 +54,58 @@ def aspect_rows(width: int, height: int, cols: int, cell_aspect: float) -> int:
     return max(1, round(cols * height / width * cell_aspect))
 
 
+def fit_grid(
+    width: int, height: int, max_cols: int, max_rows: int, cell_aspect: float
+) -> tuple[int, int]:
+    """Return the (cols, rows) grid inside the max box that keeps the image undistorted."""
+    if max_cols < 1 or max_rows < 1:
+        raise ValueError("max_cols and max_rows must be at least 1")
+    rows = aspect_rows(width, height, max_cols, cell_aspect)
+    if rows <= max_rows:
+        return max_cols, rows
+    cols = round(max_rows * width / (height * cell_aspect))
+    return max(1, min(max_cols, cols)), max_rows
+
+
 def render(
     image: np.ndarray,
     cols: int,
     rows: int,
     glyphs: str,
-    *,
-    mode: OutputMode = OutputMode.COLOR,
-    foreground: RGB = (255, 255, 255),
-    background: RGB = (0, 0, 0),
+    settings: RenderSettings | None = None,
 ) -> GlyphFrame:
     """Convert an RGB image to a grid of ``rows`` x ``cols`` glyphs.
 
     ``image`` is a uint8 array of shape (height, width, 3). ``glyphs`` runs
-    lightest to densest (see character_mapper). Each cell averages the source
-    pixels it covers. In COLOR mode every cell keeps that average color; in
-    MONO mode all cells use ``foreground``.
+    lightest to densest (see character_mapper). Steps: sample one color per
+    cell, apply adjustments, optionally invert colors, map luminance to glyph
+    indices (optionally dithered and inverted), then pick the cell colors
+    (source colors reduced to the chosen palette, or the monochrome foreground).
     """
+    settings = settings or RenderSettings()
+    settings.validate()
     _check_image(image)
     if cols < 1 or rows < 1:
         raise ValueError("cols and rows must be at least 1")
     if not glyphs:
         raise ValueError("glyphs must not be empty")
-    _check_rgb("foreground", foreground)
-    _check_rgb("background", background)
 
-    small = np.array(Image.fromarray(image).resize((cols, rows), Image.Resampling.BOX))
+    small = adjust(sample_cells(image, cols, rows, settings.color_sampling), settings)
+    if settings.invert_colors:
+        small = 255 - small
     r, g, b = (small[..., i].astype(np.uint16) for i in range(3))
     luma = (54 * r + 183 * g + 19 * b) >> 8  # weights sum to 256, max 255
 
-    count = len(glyphs)
-    lut = np.minimum(np.arange(256) * count // 256, count - 1).astype(np.uint16)
-    chars = lut[luma]
+    chars = dither_levels(luma, len(glyphs), settings.dithering)
+    if settings.invert_brightness:
+        chars = (len(glyphs) - 1) - chars
 
-    if mode is OutputMode.COLOR:
-        colors = small
+    if settings.output_mode == OutputMode.MONO:
+        colors = np.broadcast_to(np.array(settings.foreground_rgb, dtype=np.uint8), (rows, cols, 3))
     else:
-        colors = np.broadcast_to(np.array(foreground, dtype=np.uint8), (rows, cols, 3))
-    return GlyphFrame(chars=chars, colors=colors, glyphs=glyphs, background=background)
+        palette = palette_for(settings.color_depth)
+        colors = small if palette is None else dither_palette(small, palette, settings.dithering)
+    return GlyphFrame(chars=chars, colors=colors, glyphs=glyphs, background=settings.background_rgb)
 
 
 def _check_image(image: np.ndarray) -> None:
@@ -108,8 +118,3 @@ def _check_image(image: np.ndarray) -> None:
         or image.shape[1] < 1
     ):
         raise ValueError("image must be a non-empty uint8 array of shape (height, width, 3)")
-
-
-def _check_rgb(name: str, value: RGB) -> None:
-    if len(value) != 3 or not all(isinstance(v, int) and 0 <= v <= 255 for v in value):
-        raise ValueError(f"{name} must be three integers in 0..255, got {value!r}")

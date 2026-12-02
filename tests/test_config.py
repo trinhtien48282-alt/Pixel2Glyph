@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from pixel2glyph.core.settings import RenderSettings
 from pixel2glyph.utils.config import AppConfig, load_config, save_config
 
 
@@ -61,3 +62,37 @@ def test_save_leaves_no_temp_files(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     save_config(AppConfig(), path)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
+
+
+def test_render_settings_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    original = AppConfig(
+        render=RenderSettings(
+            output_mode="mono", resolution="custom", custom_cols=200, custom_rows=100,
+            fps="native", charset="custom", custom_charset="@.", brightness=0.25,
+            contrast=1.5, gamma=2.0, saturation=0.5, sharpness=2.0, invert_brightness=True,
+            invert_colors=True, foreground="#ff8800", background="#101010",
+            color_depth="16", color_sampling="dominant", dithering="ordered",
+        )
+    )
+    save_config(original, path)
+    assert load_config(path) == original
+
+
+def test_bad_render_values_fall_back_per_key(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    bad = {"render": {"gamma": 99, "dithering": "sparkles", "contrast": 2.0, "invert_colors": "yes"}}
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    render = load_config(path).render
+    assert render.gamma == RenderSettings().gamma
+    assert render.dithering == "none"
+    assert render.invert_colors is False
+    assert render.contrast == 2.0
+
+
+def test_render_section_of_wrong_type_gives_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"render": [1, 2], "window_x": 3}), encoding="utf-8")
+    config = load_config(path)
+    assert config.render == RenderSettings()
+    assert config.window_x == 3

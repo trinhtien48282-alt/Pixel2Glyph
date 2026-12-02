@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from pixel2glyph.core.character_mapper import CharsetName, get_glyphs
-from pixel2glyph.core.renderer import OutputMode, aspect_rows, render
+from pixel2glyph.core.renderer import aspect_rows, render
+from pixel2glyph.core.settings import RenderSettings
 
 GLYPHS = get_glyphs(CharsetName.EXTENDED)
 
@@ -53,9 +54,8 @@ def test_colors_follow_the_source_regions() -> None:
 def test_mono_uses_foreground_everywhere_and_keeps_background() -> None:
     rng = np.random.default_rng(2)
     image = rng.integers(0, 256, size=(40, 60, 3), dtype=np.uint8)
-    frame = render(
-        image, 12, 6, GLYPHS, mode=OutputMode.MONO, foreground=(1, 2, 3), background=(9, 8, 7)
-    )
+    settings = RenderSettings(output_mode="mono", foreground="#010203", background="#090807")
+    frame = render(image, 12, 6, GLYPHS, settings)
     assert frame.colors.shape == (6, 12, 3)
     assert (frame.colors == np.array([1, 2, 3])).all()
     assert frame.background == (9, 8, 7)
@@ -64,7 +64,7 @@ def test_mono_uses_foreground_everywhere_and_keeps_background() -> None:
 def test_mono_density_still_follows_brightness() -> None:
     row = np.arange(0, 256, 4, dtype=np.uint8)
     image = np.stack([np.tile(row, (2, 1))] * 3, axis=-1)
-    frame = render(image, 16, 1, GLYPHS, mode=OutputMode.MONO)
+    frame = render(image, 16, 1, GLYPHS, RenderSettings(output_mode="mono"))
     assert (np.diff(frame.chars.astype(int), axis=1) >= 0).all()
 
 
@@ -113,7 +113,7 @@ def test_invalid_arguments_rejected() -> None:
     with pytest.raises(ValueError):
         render(good[..., :2], 3, 3, GLYPHS)
     with pytest.raises(ValueError):
-        render(good, 3, 3, GLYPHS, foreground=(256, 0, 0))
+        render(good, 3, 3, GLYPHS, RenderSettings(foreground="#zzzzzz"))
     with pytest.raises(ValueError):
         aspect_rows(10, 10, 0, 0.5)
 

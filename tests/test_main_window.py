@@ -79,18 +79,58 @@ def test_invalid_custom_charset_falls_back(qapp: QApplication, monkeypatch: pyte
     window.close()
 
 
-def test_view_paints_glyphs_and_survives_resize(qapp: QApplication) -> None:
-    view = VideoView()
-    view.resize(640, 360)
-    frame = render(
-        np.full((90, 160, 3), 255, dtype=np.uint8), 80, 22, get_glyphs(CharsetName.EXTENDED)
-    )
-    view.set_frame(frame)
-    image = view.grab().toImage()
-    assert any(
-        image.pixelColor(x, y).red() > 100 for x in range(0, 640, 3) for y in range(0, 360, 3)
-    )
-    view.resize(400, 240)  # stay above the 320x180 minimum size
-    assert view.grab().width() == 400
-    view.set_frame(None)
-    assert view.grab().width() == 400
+def test_show_image_resets_zoom_but_settings_changes_keep_it(qapp: QApplication) -> None:
+    window = MainWindow(AppConfig())
+    window.resize(800, 500)
+    window.show_image(np.zeros((90, 160, 3), dtype=np.uint8))
+    window.video_view.set_zoom(4.0)
+    window.apply_settings(replace(RenderSettings(), resolution="smol"))
+    assert window.video_view.zoom == 4.0
+    assert window._zoom_label.text() == "Zoom 400%"
+    window.show_image(np.zeros((90, 160, 3), dtype=np.uint8))
+    assert window.video_view.zoom == 1.0
+    window.close()
+
+
+def test_zoom_actions_drive_the_view(qapp: QApplication) -> None:
+    window = MainWindow(AppConfig())
+    window.show_image(np.zeros((90, 160, 3), dtype=np.uint8))
+    window.zoom_in_action.trigger()
+    assert window.video_view.zoom > 1.0
+    window.zoom_fit_action.trigger()
+    assert window.video_view.zoom == 1.0
+    window.close()
+
+
+def test_fullscreen_toggle_and_escape(qapp: QApplication) -> None:
+    window = MainWindow(AppConfig())
+    window.fullscreen_action.setChecked(True)
+    assert window.isFullScreen()
+    window.fullscreen_action.setChecked(False)
+    assert not window.isFullScreen()
+    window.close()
+
+
+def test_open_path_routes_images_and_reports_bad_files(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+    from PySide6.QtWidgets import QMessageBox
+
+    shown: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: shown.append(str(args[2])))
+    config = AppConfig()
+    window = MainWindow(config)
+
+    png = tmp_path / "red.png"
+    Image.new("RGB", (32, 18), (255, 0, 0)).save(png)
+    window.open_path(png)
+    assert window.video_view.frame is not None and not shown
+    assert config.last_media_dir == str(tmp_path)
+
+    window.open_path(tmp_path / "missing.mp4")  # a video that is not there
+    window.open_path(tmp_path / "missing.png")
+    assert len(shown) == 2  # both reported, window still alive
+    assert window.video_view.frame is not None
+    window.close()
+

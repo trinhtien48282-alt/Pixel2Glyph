@@ -128,3 +128,8 @@ def test_1080p_to_160x90_timing_is_recorded(capsys: pytest.CaptureFixture[str]) 
     with capsys.disabled():
         print(f"\n[timing] 1920x1080 -> 160x90 glyphs: {per_frame_ms:.1f} ms/frame")
     assert frame.chars.shape == (90, 160)  # no speed target: measured only
+
+
+def test_frame_remembers_the_source_aspect() -> None:
+    frame = render(solid(40, 30, (1, 2, 3)), 10, 4, GLYPHS)
+    assert frame.source_aspect == pytest.approx(40 / 30)

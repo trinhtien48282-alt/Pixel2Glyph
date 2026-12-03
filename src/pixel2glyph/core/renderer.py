@@ -20,12 +20,15 @@ class GlyphFrame:
 
     ``chars`` holds per-cell indices into ``glyphs`` (lightest first),
     ``colors`` the per-cell foreground RGB. ``colors`` may be a read-only view.
+    ``source_aspect`` is the width / height of the source image; viewers draw the
+    whole frame at exactly this aspect, whatever the character cell shape.
     """
 
     chars: np.ndarray  # (rows, cols) uint16
     colors: np.ndarray  # (rows, cols, 3) uint8
     glyphs: str
     background: RGB
+    source_aspect: float | None = None
 
     @property
     def rows(self) -> int:
@@ -105,7 +108,13 @@ def render(
     else:
         palette = palette_for(settings.color_depth)
         colors = small if palette is None else dither_palette(small, palette, settings.dithering)
-    return GlyphFrame(chars=chars, colors=colors, glyphs=glyphs, background=settings.background_rgb)
+    return GlyphFrame(
+        chars=chars,
+        colors=colors,
+        glyphs=glyphs,
+        background=settings.background_rgb,
+        source_aspect=image.shape[1] / image.shape[0],
+    )
 
 
 def _check_image(image: np.ndarray) -> None:

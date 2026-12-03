@@ -8,17 +8,17 @@ Update this section at the end of every phase.
 
 | Item | Status |
 |---|---|
-| Current phase | Phase 2: Rendering Settings (in progress) |
-| Completed phases | 0, 1 |
-| In-progress phases | 2 |
-| Upcoming phases | 3, 4, 5, 6, 7, 8, 9 |
-| Latest release | none tagged yet (Phases 0 and 1 are the content of v0.1.0, ready to tag) |
+| Current phase | Phase 3: Video Decoding (implemented, awaiting verification) |
+| Completed phases | 0, 1, 2 |
+| In-progress phases | 3 |
+| Upcoming phases | 4, 5, 6, 7, 8, 9 |
+| Latest release | none tagged yet (v0.1.0 and v0.2.0 are ready to tag) |
 
 | Phase | Release | Status |
 |---|---|---|
 | 0 Foundation | v0.1.0 (with 1) | [x] |
 | 1 ASCII rendering engine | v0.1.0 | [x] |
-| 2 Rendering settings | v0.2.0 | [ ] |
+| 2 Rendering settings | v0.2.0 | [x] |
 | 3 Video decoding | v0.3.0 | [ ] |
 | 4 Playback and audio | v0.4.0 | [ ] |
 | 5 Performance | v0.5.0 | [ ] |
@@ -172,28 +172,30 @@ Parallel opportunities (no architecture compromise):
 **Objective.** Every spec setting in section 4 changes real output and persists.
 
 **Tasks**
-- [ ] `RenderSettings` dataclass (single source of truth), serialized in config.
-- [ ] Output mode; presets Smol 80x45, Normie 160x90, Big Ass 320x180, 4K 640x360; custom grid with upper limit.
-- [ ] FPS options 15, 30, 60, native (stored; consumed in Phase 4).
-- [ ] Adjustments: brightness, contrast, gamma, saturation, sharpness, invert brightness, invert colors.
-- [ ] `core/color.py`: truecolor, 256-color, 16-color palettes; dominant, average, center sampling; none, ordered, Floyd-Steinberg dithering.
-- [ ] Background and monochrome foreground colors.
-- [ ] `gui/settings_dialog.py` wired to live re-render of the current image.
+- [x] `RenderSettings` dataclass (single source of truth), serialized in config.
+- [x] Output mode; presets Smol 80x45, Normie 160x90, Big Ass 320x180, 4K 640x360; custom grid with upper limit.
+- [x] FPS options 15, 30, 60, native (stored; consumed in Phase 4).
+- [x] Adjustments: brightness, contrast, gamma, saturation, sharpness, invert brightness, invert colors.
+- [x] `core/color.py`: truecolor, 256-color, 16-color palettes; dominant, average, center sampling; none, ordered, Floyd-Steinberg dithering.
+- [x] Background and monochrome foreground colors.
+- [x] `gui/settings_dialog.py` wired to live re-render of the current image.
 
 **Technical considerations.** Floyd-Steinberg is serial; implement on the small grid only, flag as expensive. Dominant color: quantized histogram per cell block, vectorized where practical.
 
 **Dependencies.** Phase 1.
 
 **Acceptance criteria**
-- [ ] Each setting, changed alone, changes the output of a fixed synthetic image (test per setting).
-- [ ] Gamma 1.0, contrast 1.0, brightness 0 leaves luminance unchanged within 1/255.
-- [ ] 16-color mode output contains only colors from the 16-color table; 256-color only from its table.
-- [ ] Grid above the limit is rejected with a message.
-- [ ] Settings survive restart.
+- [x] Each setting, changed alone, changes the output of a fixed synthetic image (test per setting).
+- [x] Gamma 1.0, contrast 1.0, brightness 0 leaves luminance unchanged within 1/255.
+- [x] 16-color mode output contains only colors from the 16-color table; 256-color only from its table.
+- [x] Grid above the limit is rejected with a message.
+- [x] Settings survive restart.
 
 **Testing.** Per-setting parametrized tests; palette membership; dithering determinism; limit validation; settings JSON round trip.
 
 **Deliverables.** `core/color.py`, settings model, settings dialog, tests.
+
+**Added after review (user requests, v0.2.1).** Picture drawn at the exact source aspect at every resolution; zoom (wheel, buttons, keys) with pan; fullscreen toggle (F11, toolbar, double-click). The playback-bar fullscreen button still belongs to Phase 4.
 
 ## Phase 3: Video Decoding
 

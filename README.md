@@ -2,7 +2,7 @@
 
 Desktop media player that renders video as colored ASCII.
 
-**Status: Phase 2 (rendering settings).** Opens a still image and shows it as ASCII with configurable rendering. No video or audio yet. See [ROADMAP.md](ROADMAP.md).
+**Status: Phase 3 (video decoding).** Opens images and videos and shows them as ASCII with configurable rendering. Video plays silently, with no pause, seek or audio yet. See [ROADMAP.md](ROADMAP.md).
 
 ## Requirements
 
@@ -19,8 +19,13 @@ uv run pixel2glyph --debug    # also print debug logs to the terminal
 
 ## Use
 
-- `File > Open File...` (Ctrl+O): open a PNG, JPEG, BMP, GIF (first frame), WebP or TIFF image.
-- `View > Settings...` (Ctrl+,): change rendering; the image updates live and settings are saved on exit.
+- `File > Open File...` (Ctrl+O): open an image (PNG, JPEG, BMP, GIF first frame, WebP, TIFF) or a video (MP4, M4V, MKV, WebM, AVI, MOV, FLV, WMV, MPG, TS; what actually opens depends on the codecs in your PyAV build).
+- `View > Settings...` (Ctrl+,): change rendering; the picture updates live and settings are saved on exit.
+- Zoom: mouse wheel (about the cursor), `Ctrl++` / `Ctrl+-`, `Ctrl+0` to fit; drag to pan when zoomed. The toolbar has the same buttons and the status bar shows the zoom (100% = fit).
+- Fullscreen: `F11`, the toolbar button, or double-click the picture. `Esc` leaves fullscreen.
+- The picture is always drawn at the source image's aspect ratio, at every resolution.
+
+Video notes: it plays at its own frame rate on the wall clock; frames that arrive late are skipped. Rendering still runs on the GUI thread, so large windows or big grids can drop frames until the performance phase. Rotation is applied only when the file carries a `rotate` tag.
 
 ### Settings
 
@@ -60,7 +65,8 @@ If the settings file is corrupt, it is moved to `config.json.bak` and defaults a
 ```
 src/pixel2glyph/
   main.py          entry point
-  core/            rendering engine (NumPy + Pillow only, no Qt)
+  core/            rendering engine and video decoder (NumPy, Pillow, PyAV; no Qt)
+  playback/        video player (Qt timer, worker-thread decoding)
   gui/             Qt widgets and theme
   utils/           config, logging, platform paths
 tests/

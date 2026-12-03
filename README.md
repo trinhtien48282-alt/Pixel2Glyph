@@ -2,12 +2,13 @@
 
 Desktop media player that renders video as colored ASCII.
 
-**Status: Phase 3 (video decoding).** Opens images and videos and shows them as ASCII with configurable rendering. Video plays silently, with no pause, seek or audio yet. See [ROADMAP.md](ROADMAP.md).
+**Status: Phase 4 (playback and audio).** Plays videos with sound as ASCII, with pause, seek, volume, speed, loop, frame step and a playlist. Images open as ASCII too. See [ROADMAP.md](ROADMAP.md).
 
 ## Requirements
 
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/)
+- Audio output needs a working system audio device (PipeWire or PulseAudio on Linux). Without one, video still plays silently and the window says so.
 
 ## Install and run
 
@@ -20,12 +21,45 @@ uv run pixel2glyph --debug    # also print debug logs to the terminal
 ## Use
 
 - `File > Open File...` (Ctrl+O): open an image (PNG, JPEG, BMP, GIF first frame, WebP, TIFF) or a video (MP4, M4V, MKV, WebM, AVI, MOV, FLV, WMV, MPG, TS; what actually opens depends on the codecs in your PyAV build).
+- `File > Open Folder...` (Ctrl+Shift+O): put every video directly inside a folder in the playlist (natural name order) and play the first.
+- Drag and drop files or folders onto the window. Dropped items replace the playlist.
+- When a video ends, the next playlist item plays. Previous and Next buttons are enabled only when there is an item to go to.
 - `View > Settings...` (Ctrl+,): change rendering; the picture updates live and settings are saved on exit.
-- Zoom: mouse wheel (about the cursor), `Ctrl++` / `Ctrl+-`, `Ctrl+0` to fit; drag to pan when zoomed. The toolbar has the same buttons and the status bar shows the zoom (100% = fit).
-- Fullscreen: `F11`, the toolbar button, or double-click the picture. `Esc` leaves fullscreen.
+- Zoom: mouse wheel (about the cursor), `Ctrl++` / `Ctrl+-`, `Ctrl+0` to fit; drag to pan when zoomed.
+- Fullscreen: `F11`, the control bar button, or double-click the picture. `Esc` leaves fullscreen. Fullscreen hides the control bar; use the keys below.
 - The picture is always drawn at the source image's aspect ratio, at every resolution.
 
-Video notes: it plays at its own frame rate on the wall clock; frames that arrive late are skipped. Rendering still runs on the GUI thread, so large windows or big grids can drop frames until the performance phase. Rotation is applied only when the file carries a `rotate` tag.
+### Playback keys
+
+| Key | Action |
+|---|---|
+| Space | Play / pause |
+| S | Stop (back to the start) |
+| Left / Right | Seek 5 s back / forward |
+| , / . | Previous / next frame (pauses playback) |
+| P / N | Previous / next playlist item |
+| Up / Down | Volume +5 / -5 |
+| M | Mute |
+| L | Loop the current video |
+| Ctrl+S | Save screenshot (PNG) |
+
+The seek bar jumps to where you click and seeks when you release. Speeds: 0.25x, 0.5x, 1x, 1.5x, 2x (`Playback > Playback Speed` or the control bar).
+
+### How playback works
+
+- Video and audio decode on worker threads. Rendering to glyphs still runs on the GUI thread, so big grids or large windows can drop frames until the performance phase.
+- Audio is the master clock: the device position pulls the video clock, late frames are dropped, early frames wait. Without audio the video follows the wall clock.
+- At any speed other than 1x the video plays **without sound**.
+- Pause releases the audio device; play reopens it at the paused position.
+- Seeking and frame stepping back restart decoding from the nearest earlier keyframe, so a seek in a long-GOP file can take a moment.
+- Screenshot saves the viewport as painted (current frame, zoom and window size). Proper export comes in Phase 7.
+- Volume, speed and loop are not saved between runs.
+- Audio-only files (no video stream) are not supported yet.
+- Audio output needs a device that accepts 48 kHz 16-bit stereo.
+
+### Video decoding (Phase 3)
+
+`core/decoder.py` opens a file with PyAV and reports size (after rotation), frame rate, duration and codecs. It yields RGB frames with timestamps from the first video stream, seeks to the nearest earlier keyframe, skips isolated bad packets, and raises typed errors (not found, no permission, unsupported, corrupt). `core/decode_worker.py` runs it on a thread with a queue of at most 6 frames and stops within 2 s.
 
 ### Settings
 
@@ -33,7 +67,7 @@ Video notes: it plays at its own frame rate on the wall clock; frames that arriv
 |---|---|---|
 | Output | Output mode | Colored ASCII keeps each cell's color; Monochrome uses one color |
 | Output | Resolution | Smol 80x45, Normie 160x90, Big Ass 320x180, 4K 640x360 are the **largest** grid; the real grid keeps the image aspect for the viewport font. Custom allows up to 230,400 characters |
-| Output | FPS | 15, 30, 60 or native. Stored now, used by playback in a later phase |
+| Output | FPS | 15, 30, 60 or native. Stored now; frame-rate limiting arrives with the performance phase |
 | Output | Character set | Standard, Extended, Blocks, Binary, or Custom (sorted by measured ink coverage; characters Pillow's built-in font cannot draw are rejected) |
 | Adjustments | Brightness, contrast, gamma, saturation, sharpness | Applied to the sampled cell colors |
 | Adjustments | Invert brightness / colors | Invert brightness flips glyph density; invert colors makes a negative |
@@ -49,6 +83,13 @@ Palette depth does not apply in Monochrome mode (it has a single color).
 ```bash
 uv run pytest
 ```
+
+Tests use generated media only (a WAV tone, a GIF, synthetic frames) and a fake decoder and clock for the player.
+
+## Troubleshooting
+
+- No sound: check the system output device is set and not muted; the status bar shows why audio could not start. On Fedora, PipeWire with `pipewire-pulseaudio` (default) is expected.
+- Video stutters at large grids: lower the resolution in Settings.
 
 ## Settings and logs
 
@@ -66,8 +107,8 @@ If the settings file is corrupt, it is moved to `config.json.bak` and defaults a
 src/pixel2glyph/
   main.py          entry point
   core/            rendering engine and video decoder (NumPy, Pillow, PyAV; no Qt)
-  playback/        video player (Qt timer, worker-thread decoding)
-  gui/             Qt widgets and theme
+  playback/        player, clock, audio, playlist
+  gui/             Qt widgets (viewport, control bar, settings) and theme
   utils/           config, logging, platform paths
 tests/
 ```

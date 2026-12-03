@@ -8,18 +8,18 @@ Update this section at the end of every phase.
 
 | Item | Status |
 |---|---|
-| Current phase | Phase 3: Video Decoding (implemented, awaiting verification) |
-| Completed phases | 0, 1, 2 |
-| In-progress phases | 3 |
-| Upcoming phases | 4, 5, 6, 7, 8, 9 |
-| Latest release | none tagged yet (v0.1.0 and v0.2.0 are ready to tag) |
+| Current phase | Phase 4: Playback and Audio (implemented, awaiting verification) |
+| Completed phases | 0, 1, 2, 3 |
+| In-progress phases | 4 |
+| Upcoming phases | 5, 6, 7, 8, 9 |
+| Latest release | none tagged yet (v0.1.0, v0.2.0 and v0.3.0 are ready to tag) |
 
 | Phase | Release | Status |
 |---|---|---|
 | 0 Foundation | v0.1.0 (with 1) | [x] |
 | 1 ASCII rendering engine | v0.1.0 | [x] |
 | 2 Rendering settings | v0.2.0 | [x] |
-| 3 Video decoding | v0.3.0 | [ ] |
+| 3 Video decoding | v0.3.0 | [x] |
 | 4 Playback and audio | v0.4.0 | [ ] |
 | 5 Performance | v0.5.0 | [ ] |
 | 6 Effects and presets | v0.6.0 | [ ] |
@@ -202,40 +202,42 @@ Parallel opportunities (no architecture compromise):
 **Objective.** Reliable frame, timestamp and metadata extraction through PyAV, separate from rendering.
 
 **Tasks**
-- [ ] `core/decoder.py`: open file, metadata (duration, size, source FPS, codecs, has audio).
-- [ ] Frame iterator yielding RGB arrays plus presentation time.
-- [ ] Seek by timestamp to nearest prior keyframe, then decode forward.
-- [ ] Typed errors: missing file, permission, unsupported codec, corrupt stream.
-- [ ] Decode on a worker thread with a bounded queue.
-- [ ] Display decoded video in the viewport (no audio yet).
-- [ ] Generate test media in tests with PyAV (no user files).
+- [x] `core/decoder.py`: open file, metadata (duration, size, source FPS, codecs, has audio).
+- [x] Frame iterator yielding RGB arrays plus presentation time.
+- [x] Seek by timestamp to nearest prior keyframe, then decode forward.
+- [x] Typed errors: missing file, permission, unsupported codec, corrupt stream.
+- [x] Decode on a worker thread with a bounded queue.
+- [x] Display decoded video in the viewport (no audio yet).
+- [x] Generate test media in tests with PyAV (no user files).
 
 **Technical considerations.** Handle variable frame rate, missing durations, rotation metadata, odd dimensions. Close containers deterministically.
 
 **Dependencies.** Phase 1 (consumer). Phase 2 optional.
 
 **Acceptance criteria**
-- [ ] Synthetic 2 s clip at 24 FPS reports 24 FPS, about 48 frames, correct size.
-- [ ] Timestamps strictly increase.
-- [ ] Seek to 1.0 s returns a frame within 1 frame period of 1.0 s.
-- [ ] Missing, corrupt and zero-byte files raise typed errors; the app shows a message and stays running.
-- [ ] Closing the window while decoding terminates the thread within 2 s.
+- [x] Synthetic 2 s clip at 24 FPS reports 24 FPS, about 48 frames, correct size.
+- [x] Timestamps strictly increase.
+- [x] Seek to 1.0 s returns a frame within 1 frame period of 1.0 s.
+- [x] Missing, corrupt and zero-byte files raise typed errors; the app shows a message and stays running.
+- [x] Closing the window while decoding terminates the thread within 2 s.
 
 **Testing.** Generated clips (solid, moving bar), seek tests, corrupt-file test (truncate bytes), cancellation test.
 
 **Deliverables.** Decoder, error types, viewport playback without audio, tests.
+
+**As built.** `core/decoder.py`: VideoDecoder opens a file with PyAV, reports VideoInfo (size after rotation, frame rate, duration, codecs, audio presence), yields RGB frames with timestamps, seeks to the nearest earlier keyframe and decodes forward, skips isolated bad packets, and raises typed MediaError subclasses. `core/decode_worker.py`: DecodeWorker runs it on a daemon thread with a queue of at most 6 frames, ends with a WorkerEnd marker, and stops within 2 s. `playback/player.py` (Phase 3 version): silent playback on the wall clock. Rendering still runs on the GUI thread.
 
 ## Phase 4: Playback and Audio
 
 **Objective.** Full playback controls with audio as master clock.
 
 **Tasks**
-- [ ] `playback/audio.py`: PyAV audio decode, resample, `QAudioSink` output; init failure falls back to silent playback with a message.
-- [ ] `playback/player.py`: state machine (stopped, playing, paused); clock; sync policy (drop late frames, wait for early).
-- [ ] Controls: play/pause, stop, seek bar, time labels, volume, mute, speed 0.25 to 2x, loop, frame step, fullscreen.
-- [ ] `playback/playlist.py`: add, next, previous, open folder.
-- [ ] Drag and drop; keyboard shortcuts.
-- [ ] Screenshot of current frame (PNG).
+- [x] `playback/audio.py`: PyAV audio decode, resample, `QAudioSink` output; init failure falls back to silent playback with a message.
+- [x] `playback/player.py`: state machine (stopped, playing, paused); clock; sync policy (drop late frames, wait for early).
+- [x] Controls: play/pause, stop, seek bar, time labels, volume, mute, speed 0.25 to 2x, loop, frame step, fullscreen.
+- [x] `playback/playlist.py`: add, next, previous, open folder.
+- [x] Drag and drop; keyboard shortcuts.
+- [x] Screenshot of current frame (PNG).
 
 **Technical considerations.** Speed change resamples audio or uses time-stretch; decide and document (mute audio at non-1x is an acceptable documented fallback). Seek flushes audio buffers.
 
@@ -251,6 +253,8 @@ Parallel opportunities (no architecture compromise):
 **Testing.** Player state machine unit tests with a fake clock; playlist tests; sync-policy tests with simulated lateness; manual checklist for audio.
 
 **Deliverables.** Working media player, tests, shortcut table in README.
+
+**As built.** `playback/clock.py`: MediaClock (speed, pause, drift correction toward the audio clock). `playback/audio.py`: AudioDecoder (PyAV decode and resample to 48 kHz 16-bit stereo, seek, silence padding for late-starting audio), AudioWorker (bounded queue on a thread), AudioOutput (QAudioSink in push mode, position from processedUSecs, falls back to silent playback with a status-bar message). `playback/player.py`: stopped/playing/paused state machine; the clock anchors on the first frame; late frames are dropped, early frames wait; seek and backward frame step restart the decode worker; forward step takes the next queued frame. `playback/playlist.py` and `gui/controls.py` (play/pause, stop, previous, next, seek bar, time, volume, mute, speed, loop, fullscreen). Drag and drop, keyboard shortcuts, PNG screenshot of the viewport. Decisions: speed other than 1x plays without audio (documented fallback); pause releases the audio device and play reopens it; audio-only files are not supported; volume, speed and loop are not saved in the config; opening a file, folder or drop replaces the playlist and a finished video advances to the next item. Acceptance criteria stay unticked until checked by hand: the audio offset limit and the manual control checklist need a real audio device.
 
 ## Phase 5: Performance Optimization
 

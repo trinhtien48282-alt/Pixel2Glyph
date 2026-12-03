@@ -1,16 +1,33 @@
-"""Main application window. Opens images and videos and shows them as glyphs."""
+"""Main application window: opens images and videos, plays them, shows them as glyphs."""
 
 from __future__ import annotations
 
 import logging
 import time
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent, QKeyEvent, QKeySequence
-from PySide6.QtWidgets import QFileDialog, QLabel, QMainWindow, QMessageBox, QToolBar
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QKeyEvent,
+    QKeySequence,
+)
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from pixel2glyph import __version__
 from pixel2glyph.core.character_mapper import CharsetError
@@ -18,15 +35,19 @@ from pixel2glyph.core.decoder import DecodedFrame, MediaError
 from pixel2glyph.core.image_loader import ImageLoadError, load_image
 from pixel2glyph.core.pipeline import render_image
 from pixel2glyph.core.settings import RenderSettings
+from pixel2glyph.gui.controls import ControlBar
 from pixel2glyph.gui.settings_dialog import SettingsDialog
 from pixel2glyph.gui.video_view import VideoView
-from pixel2glyph.playback.player import VideoPlayer
+from pixel2glyph.playback.player import SPEEDS, VideoPlayer
+from pixel2glyph.playback.playlist import Playlist, scan_folder
 from pixel2glyph.utils.config import AppConfig
 
 log = logging.getLogger(__name__)
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff")
 VIDEO_SUFFIXES = (".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".flv", ".wmv", ".mpg", ".mpeg", ".ts")
+_SEEK_SECONDS = 5.0
+_VOLUME_STEP = 5
 
 
 def _glob(suffixes: tuple[str, ...]) -> str:
@@ -48,17 +69,31 @@ class MainWindow(QMainWindow):
         self._image: np.ndarray | None = None
         self._settings_dialog: SettingsDialog | None = None
         self._was_maximized = False
+        self.playlist = Playlist()
         self.setWindowTitle(f"Pixel2Glyph {__version__}")
         self.setMinimumSize(480, 320)
         self.setGeometry(
             config.window_x, config.window_y, config.window_width, config.window_height
         )
+        self.setAcceptDrops(True)
 
         self.video_view = VideoView()
-        self.setCentralWidget(self.video_view)
+        self.controls = ControlBar()
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.video_view, 1)
+        layout.addWidget(self.controls)
+        self.setCentralWidget(central)
+
         self.player = VideoPlayer(self)
         self.player.frame_ready.connect(self._on_video_frame)
         self.player.failed.connect(self._on_video_failed)
+        self.player.finished.connect(self._on_finished)
+        self.player.audio_failed.connect(self._on_audio_failed)
+        self.player.state_changed.connect(self.controls.set_state)
+        self.player.position_changed.connect(self.controls.set_position)
 
         self._zoom_label = QLabel("Zoom 100%")
         self.statusBar().addPermanentWidget(self._zoom_label)
@@ -66,21 +101,38 @@ class MainWindow(QMainWindow):
         self.video_view.double_clicked.connect(self._toggle_fullscreen)
         self._build_menus()
         self._build_toolbar()
+        self._connect_controls()
+        self._show_navigation()
 
     def show_image(self, image: np.ndarray) -> None:
         """Convert ``image`` (uint8 RGB, height x width x 3) and display it, fitted to the window."""
-        self.player.stop()
+        self.player.close()
         self._image = image
         self.video_view.reset_zoom()
         self._render_current()
 
     def open_path(self, path: Path) -> None:
-        """Open an image or video; show a message and keep running if it fails."""
-        self._config.last_media_dir = str(path.parent)
-        if path.suffix.lower() in IMAGE_SUFFIXES:
-            self._open_image(path)
-        else:
-            self._open_video(path)
+        """Open one image or video (replacing the playlist); show a message if it fails."""
+        self.open_paths([path])
+
+    def open_paths(self, paths: list[Path]) -> None:
+        """Replace the playlist with ``paths`` (folders contribute their videos) and open the first."""
+        found: list[Path] = []
+        for path in paths:
+            if path.is_dir():
+                try:
+                    found.extend(scan_folder(path, VIDEO_SUFFIXES))
+                except OSError as exc:
+                    log.exception("Cannot read folder %s", path)
+                    QMessageBox.warning(self, "Cannot open folder", f"{path}: {exc}")
+                    return
+            else:
+                found.append(path)
+        if not found:
+            QMessageBox.information(self, "Nothing to open", "No supported video files found.")
+            return
+        self.playlist.set(found)
+        self._open_current()
 
     def apply_settings(self, settings: RenderSettings) -> None:
         """Use ``settings`` from now on (they are saved with the config) and redraw."""
@@ -96,7 +148,7 @@ class MainWindow(QMainWindow):
         config.window_height = rect.height()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt override)
-        self.player.stop()
+        self.player.close()
         super().closeEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt override)
@@ -105,19 +157,83 @@ class MainWindow(QMainWindow):
         else:
             super().keyPressEvent(event)
 
-    def _build_menus(self) -> None:
-        file_menu = self.menuBar().addMenu("&File")
-        open_action = QAction("&Open File...", self)
-        open_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Open))
-        open_action.triggered.connect(self._open_file)
-        file_menu.addAction(open_action)
-        file_menu.addSeparator()
-        exit_action = QAction("E&xit", self)
-        exit_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Quit))
-        exit_action.triggered.connect(self.close)
-        file_menu.addAction(exit_action)
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802 (Qt override)
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
 
-        view_menu = self.menuBar().addMenu("&View")
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802 (Qt override)
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths:
+            event.acceptProposedAction()
+            self.open_paths(paths)
+
+    def _action(self, text, slot, shortcut=None, checkable: bool = False) -> QAction:
+        """Make an action. It is also added to the window so its key works with the menu bar hidden."""
+        action = QAction(text, self)
+        if shortcut is not None:
+            action.setShortcut(QKeySequence(shortcut))
+        if checkable:
+            action.setCheckable(True)
+            action.toggled.connect(slot)
+        else:
+            action.triggered.connect(slot)
+        self.addAction(action)
+        return action
+
+    def _build_menus(self) -> None:
+        bar = self.menuBar()
+        file_menu = bar.addMenu("&File")
+        file_menu.addAction(
+            self._action("&Open File...", self._open_file, QKeySequence.StandardKey.Open)
+        )
+        file_menu.addAction(self._action("Open Fo&lder...", self._open_folder, "Ctrl+Shift+O"))
+        file_menu.addSeparator()
+        file_menu.addAction(self._action("Save &Screenshot...", self._save_screenshot, "Ctrl+S"))
+        file_menu.addSeparator()
+        file_menu.addAction(self._action("E&xit", self.close, QKeySequence.StandardKey.Quit))
+
+        play_menu = bar.addMenu("&Playback")
+        play_menu.addAction(self._action("&Play/Pause", self.player.toggle, "Space"))
+        play_menu.addAction(self._action("&Stop", self.player.stop, "S"))
+        play_menu.addAction(self._action("Pre&vious", self._previous, "P"))
+        play_menu.addAction(self._action("&Next", self._next, "N"))
+        play_menu.addSeparator()
+        speed_menu = play_menu.addMenu("Playback S&peed")
+        speed_group = QActionGroup(self)
+        self._speed_actions: dict[float, QAction] = {}
+        for speed in SPEEDS:
+            action = QAction(f"{speed:g}x", self)
+            action.setCheckable(True)
+            action.setChecked(speed == 1.0)
+            action.triggered.connect(lambda _checked=False, s=speed: self._apply_speed(s))
+            speed_group.addAction(action)
+            speed_menu.addAction(action)
+            self._speed_actions[speed] = action
+        self.loop_action = self._action("&Loop", self._set_loop, "L", checkable=True)
+        play_menu.addAction(self.loop_action)
+        play_menu.addSeparator()
+        play_menu.addAction(
+            self._action("Seek &Back 5 s", lambda: self._seek_relative(-_SEEK_SECONDS), "Left")
+        )
+        play_menu.addAction(
+            self._action("Seek &Forward 5 s", lambda: self._seek_relative(_SEEK_SECONDS), "Right")
+        )
+        play_menu.addAction(
+            self._action("Frame Step Bac&k", lambda: self.player.step(False), ",")
+        )
+        play_menu.addAction(
+            self._action("Frame Step For&ward", lambda: self.player.step(True), ".")
+        )
+        play_menu.addSeparator()
+        play_menu.addAction(
+            self._action("Volume &Up", lambda: self.controls.nudge_volume(_VOLUME_STEP), "Up")
+        )
+        play_menu.addAction(
+            self._action("Volume &Down", lambda: self.controls.nudge_volume(-_VOLUME_STEP), "Down")
+        )
+        play_menu.addAction(self._action("&Mute", self.controls.toggle_mute, "M"))
+
+        view_menu = bar.addMenu("&View")
         self.zoom_in_action = QAction("Zoom In", self)
         self.zoom_in_action.setShortcut(QKeySequence(QKeySequence.StandardKey.ZoomIn))
         self.zoom_in_action.triggered.connect(self.video_view.zoom_in)
@@ -142,7 +258,7 @@ class MainWindow(QMainWindow):
         settings_action.triggered.connect(self._open_settings)
         view_menu.addAction(settings_action)
 
-        help_menu = self.menuBar().addMenu("&Help")
+        help_menu = bar.addMenu("&Help")
         about_action = QAction("&About Pixel2Glyph", self)
         about_action.triggered.connect(self._show_about)
         help_menu.addAction(about_action)
@@ -156,12 +272,44 @@ class MainWindow(QMainWindow):
             self._toolbar.addAction(action)
         self.addToolBar(self._toolbar)
 
+    def _connect_controls(self) -> None:
+        bar = self.controls
+        bar.play_pause_clicked.connect(self.player.toggle)
+        bar.stop_clicked.connect(self.player.stop)
+        bar.previous_clicked.connect(self._previous)
+        bar.next_clicked.connect(self._next)
+        bar.seek_requested.connect(self.player.seek)
+        bar.volume_changed.connect(self.player.set_volume)
+        bar.mute_toggled.connect(self.player.set_muted)
+        bar.speed_changed.connect(self._apply_speed)
+        bar.loop_toggled.connect(self.loop_action.setChecked)
+        bar.fullscreen_clicked.connect(self._toggle_fullscreen)
+
     def _open_file(self) -> None:
         name, _ = QFileDialog.getOpenFileName(
             self, "Open media", self._config.last_media_dir, MEDIA_FILTER
         )
         if name:
             self.open_path(Path(name))
+
+    def _open_folder(self) -> None:
+        name = QFileDialog.getExistingDirectory(
+            self, "Open folder of videos", self._config.last_media_dir
+        )
+        if name:
+            self.open_paths([Path(name)])
+
+    def _open_current(self) -> None:
+        """Open the playlist's current item."""
+        path = self.playlist.current
+        if path is None:
+            return
+        self._config.last_media_dir = str(path.parent)
+        if path.suffix.lower() in IMAGE_SUFFIXES:
+            self._open_image(path)
+        else:
+            self._open_video(path)
+        self._show_navigation()
 
     def _open_image(self, path: Path) -> None:
         try:
@@ -171,19 +319,68 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Cannot open file", str(exc))
             return
         self.setWindowTitle(f"{path.name} - Pixel2Glyph {__version__}")
+        self.controls.clear_media()
         self.show_image(image)
 
     def _open_video(self, path: Path) -> None:
         try:
-            self.player.open(path)
+            info = self.player.open(path)
         except MediaError as exc:
             log.exception("Could not open %s", path)
+            self.controls.clear_media()
             QMessageBox.warning(self, "Cannot open file", str(exc))
             return
         self.setWindowTitle(f"{path.name} - Pixel2Glyph {__version__}")
         self._image = None
         self.video_view.reset_zoom()
+        self.controls.set_media(info.duration)
         self.player.play()
+
+    def _show_navigation(self) -> None:
+        self.controls.set_navigation(self.playlist.has_previous, self.playlist.has_next)
+
+    def _previous(self) -> None:
+        if self.playlist.previous() is not None:
+            self._open_current()
+
+    def _next(self) -> None:
+        if self.playlist.next() is not None:
+            self._open_current()
+
+    def _on_finished(self) -> None:
+        self._next()  # play on through the playlist; nothing happens after the last item
+
+    def _seek_relative(self, delta: float) -> None:
+        if self.player.info is not None:
+            self.player.seek(self.player.position + delta)
+
+    def _apply_speed(self, speed: float) -> None:
+        self.player.set_speed(speed)
+        self.controls.set_speed(speed)
+        self._speed_actions[speed].setChecked(True)
+
+    def _set_loop(self, loop: bool) -> None:
+        self.player.set_loop(loop)
+        self.controls.set_loop(loop)
+
+    def _save_screenshot(self) -> None:
+        """Save the viewport as painted (current frame, zoom and window size) to a PNG."""
+        if self.video_view.frame is None:
+            QMessageBox.information(self, "Screenshot", "Nothing to capture. Open media first.")
+            return
+        folder = Path(self._config.last_media_dir) if self._config.last_media_dir else Path.home()
+        suggestion = folder / f"pixel2glyph-{datetime.now():%Y%m%d-%H%M%S}.png"
+        name, _ = QFileDialog.getSaveFileName(
+            self, "Save screenshot", str(suggestion), "PNG image (*.png)"
+        )
+        if not name:
+            return
+        path = Path(name)
+        if path.suffix.lower() != ".png":
+            path = path.with_name(path.name + ".png")
+        if not self.video_view.grab().save(str(path), "PNG"):
+            log.error("Could not write screenshot %s", path)
+            QMessageBox.warning(self, "Screenshot failed", f"Could not write {path}.")
 
     def _on_video_frame(self, frame: DecodedFrame) -> None:
         self._image = frame.image
@@ -192,11 +389,14 @@ class MainWindow(QMainWindow):
     def _on_video_failed(self, message: str) -> None:
         QMessageBox.warning(self, "Playback error", message)
 
+    def _on_audio_failed(self, message: str) -> None:
+        self.statusBar().showMessage(f"Playing without audio: {message}", 10000)
+
     def _on_zoom_changed(self, zoom: float) -> None:
         self._zoom_label.setText(f"Zoom {zoom * 100:.0f}%")
 
     def _on_fullscreen_toggled(self, on: bool) -> None:
-        chrome = (self.menuBar(), self.statusBar(), self._toolbar)
+        chrome = (self.menuBar(), self.statusBar(), self._toolbar, self.controls)
         if on:
             self._was_maximized = self.isMaximized()
             for part in chrome:

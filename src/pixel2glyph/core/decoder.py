@@ -1,7 +1,9 @@
 """Video decoding through PyAV. Yields RGB frames with timestamps; knows nothing about glyphs.
 
 Only the stable core of the PyAV API is used (``av.open``, ``demux``, ``seek``,
-``to_ndarray``) so it behaves the same across PyAV releases.
+``to_ndarray``) so it behaves the same across PyAV releases. Hardware decoding
+is optional: it is tried only on request, confirmed by decoding a real frame,
+and silently replaced by software decoding when it fails.
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ class VideoInfo:
     duration: float | None  # seconds; None when the container does not say
     video_codec: str
     audio_codec: str | None
+    hw_decoder: str | None = None  # hardware device in use; None means software decoding
 
     @property
     def has_audio(self) -> bool:
@@ -74,16 +77,36 @@ class DecodedFrame:
     image: np.ndarray  # (height, width, 3) uint8
 
 
+def hardware_devices() -> tuple[str, ...]:
+    """Hardware decode device types this PyAV build knows (empty when none or unsupported).
+
+    Knowing a device type does not mean it works on this machine: that is only
+    confirmed when a file is opened with ``VideoDecoder(path, hw=True)``.
+    """
+    try:
+        from av.codec.hwaccel import hwdevices_available
+
+        return tuple(sorted(hwdevices_available()))
+    except Exception as exc:  # optional PyAV feature: any failure means "none"
+        log.debug("Hardware decoding not supported by this PyAV build: %s", exc)
+        return ()
+
+
 class VideoDecoder:
     """Opens one video file and decodes its first video stream.
+
+    With ``hw=True`` each hardware device of the PyAV build is tried in turn; a
+    device counts only if it decodes and converts a real frame. ``info.hw_decoder``
+    names the device in use, or is None when decoding is in software.
 
     Not thread safe: use it from one thread at a time. Always ``close()`` it
     (or use ``with``). Raises a MediaError subclass when the file cannot be used.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, hw: bool = False) -> None:
         self._container: av.container.InputContainer | None = None
-        self._open(Path(path))
+        self._hw_name: str | None = None
+        self._open(Path(path), hw)
 
     @property
     def info(self) -> VideoInfo:
@@ -140,18 +163,13 @@ class VideoDecoder:
     ) -> None:
         self.close()
 
-    def _open(self, path: Path) -> None:
+    def _open(self, path: Path, hw: bool) -> None:
         self._path = path
         self._fresh = True
         _check_file(path)
-        try:
-            container = av.open(str(path))
-        except FileNotFoundError as exc:
-            raise MediaNotFoundError(f"File not found: {path}") from exc
-        except PermissionError as exc:
-            raise MediaAccessError(f"No permission to read: {path}") from exc
-        except _AV_ERRORS as exc:
-            raise _classify(exc, path) from exc
+        container = self._open_hardware(path) if hw else None
+        if container is None:
+            container = self._open_software(path)
         try:
             self._stream = self._pick_stream(container, path)
             self._origin = _start_seconds(self._stream)
@@ -162,15 +180,49 @@ class VideoDecoder:
             raise
         self._container = container
 
+    @staticmethod
+    def _open_software(path: Path) -> av.container.InputContainer:
+        try:
+            return av.open(str(path))
+        except FileNotFoundError as exc:
+            raise MediaNotFoundError(f"File not found: {path}") from exc
+        except PermissionError as exc:
+            raise MediaAccessError(f"No permission to read: {path}") from exc
+        except _AV_ERRORS as exc:
+            raise _classify(exc, path) from exc
+
+    def _open_hardware(self, path: Path) -> av.container.InputContainer | None:
+        """Open ``path`` on the first hardware device that decodes a real frame, else None."""
+        for name in hardware_devices():
+            container = None
+            try:
+                from av.codec.hwaccel import HWAccel
+
+                container = av.open(
+                    str(path), hwaccel=HWAccel(device_type=name, allow_software_fallback=False)
+                )
+                _probe_frame(container)
+            except Exception as exc:  # any failure: this device is unusable, try the next
+                log.info("Hardware decoding with %s unavailable for %s: %s", name, path.name, exc)
+                if container is not None:
+                    container.close()
+                continue
+            self._hw_name = name
+            self._fresh = False  # the probe consumed packets: the first frames() call must seek
+            log.info("Decoding %s on hardware device %s", path.name, name)
+            return container
+        return None
+
     def _pick_stream(self, container: av.container.InputContainer, path: Path) -> av.video.stream.VideoStream:
         streams = container.streams.video
         if not streams:
             raise UnsupportedMediaError(f"{path.name} has no video stream.")
         stream = streams[0]
-        try:
-            stream.thread_type = "AUTO"  # faster decoding where the codec supports it
-        except (AttributeError, ValueError) as exc:
-            log.debug("Threaded decoding unavailable: %s", exc)
+        if self._hw_name is None:
+            try:
+                stream.thread_type = "AUTO"  # faster decoding where the codec supports it
+            except (AttributeError, ValueError) as exc:
+                log.debug("Threaded decoding unavailable: %s", exc)
         return stream
 
     def _build_info(self, container: av.container.InputContainer, path: Path) -> VideoInfo:
@@ -192,6 +244,7 @@ class VideoDecoder:
             duration=_duration_seconds(container, stream),
             video_codec=video_codec,
             audio_codec=_audio_codec_name(audio[0]) if audio else None,
+            hw_decoder=self._hw_name,
         )
 
     def _require_open(self) -> av.container.InputContainer:
@@ -219,6 +272,16 @@ class VideoDecoder:
         if self._rotation:
             image = np.rot90(image, k=-(self._rotation // 90))  # tag value is clockwise
         return np.ascontiguousarray(image)
+
+
+def _probe_frame(container: av.container.InputContainer) -> None:
+    """Decode and convert the first frame; raises if nothing can be decoded."""
+    stream = container.streams.video[0]
+    for packet in container.demux(stream):
+        for frame in packet.decode():
+            frame.to_ndarray(format="rgb24")
+            return
+    raise ValueError("no frame could be decoded")
 
 
 def _check_file(path: Path) -> None:
@@ -271,4 +334,4 @@ def _rotation_degrees(stream: av.video.stream.VideoStream) -> int:
         degrees = int(float(stream.metadata.get("rotate", 0))) % 360
     except (AttributeError, TypeError, ValueError):
         return 0
-    return degrees if degrees in (90, 180, 270) else 0
+    return degrees if degrees in (90, 270, 180) else 0

@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -30,12 +30,21 @@ from PySide6.QtWidgets import (
 )
 
 from pixel2glyph import __version__
-from pixel2glyph.core.character_mapper import CharsetError
-from pixel2glyph.core.decoder import DecodedFrame, MediaError
+from pixel2glyph.core.character_mapper import CharsetError, get_glyphs
+from pixel2glyph.core.decoder import DecodedFrame, MediaError, hardware_devices
 from pixel2glyph.core.image_loader import ImageLoadError, load_image
+from pixel2glyph.core.perf import (
+    AdaptiveScale,
+    FrameGate,
+    PerfStats,
+    PerformanceSettings,
+    effective_fps,
+)
 from pixel2glyph.core.pipeline import render_image
+from pixel2glyph.core.render_pool import RenderPool, RenderResult
 from pixel2glyph.core.settings import RenderSettings
 from pixel2glyph.gui.controls import ControlBar
+from pixel2glyph.gui.performance_dialog import PerformanceDialog
 from pixel2glyph.gui.settings_dialog import SettingsDialog
 from pixel2glyph.gui.video_view import VideoView
 from pixel2glyph.playback.player import SPEEDS, VideoPlayer
@@ -48,6 +57,14 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".ti
 VIDEO_SUFFIXES = (".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".flv", ".wmv", ".mpg", ".mpeg", ".ts")
 _SEEK_SECONDS = 5.0
 _VOLUME_STEP = 5
+_MAX_LEAD = 0.15  # most the player releases frames early to cover render time, seconds
+_BUDGET_SHARE = 0.85  # share of the threads' time adaptive resolution plans to use
+
+
+class _Relay(QObject):
+    """Carries render results from worker threads to the GUI thread (queued signal)."""
+
+    result = Signal(object)
 
 
 def _glob(suffixes: tuple[str, ...]) -> str:
@@ -69,6 +86,13 @@ class MainWindow(QMainWindow):
         self._image: np.ndarray | None = None
         self._settings_dialog: SettingsDialog | None = None
         self._was_maximized = False
+        self._perf_dialog: PerformanceDialog | None = None
+        self._stats = PerfStats()
+        self._gate = FrameGate()
+        self._adaptive = AdaptiveScale()
+        self._glyph_key: tuple[str, str] | None = None
+        self._glyphs_cache = ""
+        self._dropped_carry = 0
         self.playlist = Playlist()
         self.setWindowTitle(f"Pixel2Glyph {__version__}")
         self.setMinimumSize(480, 320)
@@ -94,6 +118,12 @@ class MainWindow(QMainWindow):
         self.player.audio_failed.connect(self._on_audio_failed)
         self.player.state_changed.connect(self.controls.set_state)
         self.player.position_changed.connect(self.controls.set_position)
+        self.player.set_buffer(config.performance.frame_buffer)
+        self.player.set_hardware(config.performance.hardware_decode)
+
+        self._relay = _Relay(self)
+        self._relay.result.connect(self._on_rendered)
+        self._pool = RenderPool(config.performance.thread_count(), self._relay.result.emit)
 
         self._zoom_label = QLabel("Zoom 100%")
         self.statusBar().addPermanentWidget(self._zoom_label)
@@ -107,6 +137,7 @@ class MainWindow(QMainWindow):
     def show_image(self, image: np.ndarray) -> None:
         """Convert ``image`` (uint8 RGB, height x width x 3) and display it, fitted to the window."""
         self.player.close()
+        self._reset_stream()
         self._image = image
         self.video_view.reset_zoom()
         self._render_current()
@@ -137,7 +168,21 @@ class MainWindow(QMainWindow):
     def apply_settings(self, settings: RenderSettings) -> None:
         """Use ``settings`` from now on (they are saved with the config) and redraw."""
         self._config.render = settings
+        self._pool.invalidate()
         self._render_current()
+
+    def apply_performance(self, settings: PerformanceSettings) -> None:
+        """Use ``settings`` from now on. Thread count applies at once; buffer and hardware at the next play or seek."""
+        old = self._config.performance
+        self._config.performance = settings
+        if settings.thread_count() != old.thread_count():
+            self._dropped_carry += self._pool.dropped
+            self._pool.shutdown()
+            self._pool = RenderPool(settings.thread_count(), self._relay.result.emit)
+        if not settings.adaptive_resolution:
+            self._adaptive.reset()
+        self.player.set_buffer(settings.frame_buffer)
+        self.player.set_hardware(settings.hardware_decode)
 
     def write_geometry_to(self, config: AppConfig) -> None:
         """Copy the normal (not maximized, not fullscreen) window rectangle into ``config``."""
@@ -149,6 +194,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt override)
         self.player.close()
+        self._pool.shutdown()
         super().closeEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 (Qt override)
@@ -257,6 +303,10 @@ class MainWindow(QMainWindow):
         settings_action.setShortcut(QKeySequence("Ctrl+,"))
         settings_action.triggered.connect(self._open_settings)
         view_menu.addAction(settings_action)
+        performance_action = QAction("&Performance...", self)
+        performance_action.setShortcut(QKeySequence("Ctrl+Shift+P"))
+        performance_action.triggered.connect(self._open_performance)
+        view_menu.addAction(performance_action)
 
         help_menu = bar.addMenu("&Help")
         about_action = QAction("&About Pixel2Glyph", self)
@@ -331,6 +381,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Cannot open file", str(exc))
             return
         self.setWindowTitle(f"{path.name} - Pixel2Glyph {__version__}")
+        self._reset_stream()
         self._image = None
         self.video_view.reset_zoom()
         self.controls.set_media(info.duration)
@@ -384,7 +435,54 @@ class MainWindow(QMainWindow):
 
     def _on_video_frame(self, frame: DecodedFrame) -> None:
         self._image = frame.image
-        self._render_current(log_timing=False)
+        info = self.player.info
+        source_fps = info.fps if info is not None else 0.0
+        if self.player.playing and not self._gate.accept(self._config.render.fps, source_fps):
+            return  # the FPS setting asks for fewer frames than the source has
+        glyphs = self._glyphs()  # may change the settings (unusable custom set): read them after
+        render = self._config.render
+        perf = self._config.performance
+        scale = self._adaptive.scale if perf.adaptive_resolution else 1.0
+        self._pool.submit(frame.image, render, self.video_view.cell_aspect, glyphs, scale)
+
+    def _on_rendered(self, result: RenderResult) -> None:
+        if result.error is not None or result.frame is None:
+            self.statusBar().showMessage(f"Render failed: {result.error}", 5000)
+            return
+        self.video_view.set_frame(result.frame)
+        self._stats.record_shown()
+        self._stats.record_render(result.ms)
+        self.player.lead = min(_MAX_LEAD, self._stats.process_ms / 1000.0)
+        if self._config.performance.adaptive_resolution:
+            info = self.player.info
+            fps = effective_fps(self._config.render.fps, info.fps if info is not None else 0.0)
+            budget = 1000.0 / fps * self._pool.threads * _BUDGET_SHARE
+            if self._adaptive.observe(result.ms, budget):
+                log.info("Grid scale is now %.0f%%", self._adaptive.scale * 100)
+
+    def _reset_stream(self) -> None:
+        """Forget renders and measurements of the previous media."""
+        self._pool.invalidate()
+        self._stats.reset()
+        self._adaptive.reset()
+        self.player.lead = 0.0
+
+    def _glyphs(self) -> str:
+        """Glyphs for the current settings, resolved once per change. An unusable custom set falls back to Extended."""
+        render = self._config.render
+        key = (render.charset, render.custom_charset)
+        if key != self._glyph_key:
+            try:
+                self._glyphs_cache = get_glyphs(*key)
+            except CharsetError as exc:
+                log.exception("Unusable custom character set")
+                QMessageBox.warning(
+                    self, "Invalid character set", f"{exc}\nUsing the Extended set instead."
+                )
+                self._config.render = replace(render, charset="extended")
+                return self._glyphs()
+            self._glyph_key = key
+        return self._glyphs_cache
 
     def _on_video_failed(self, message: str) -> None:
         QMessageBox.warning(self, "Playback error", message)
@@ -422,20 +520,52 @@ class MainWindow(QMainWindow):
         self._settings_dialog.raise_()
         self._settings_dialog.activateWindow()
 
+    def _open_performance(self) -> None:
+        if self._perf_dialog is None:
+            dialog = PerformanceDialog(
+                self._config.performance, hardware_devices(), self._stats_rows, self
+            )
+            dialog.settings_changed.connect(self.apply_performance)
+            self._perf_dialog = dialog
+        self._perf_dialog.show()
+        self._perf_dialog.raise_()
+        self._perf_dialog.activateWindow()
+
+    def _stats_rows(self) -> list[tuple[str, str]]:
+        info = self.player.info
+        frame = self.video_view.frame
+        dropped = self.player.dropped + self._dropped_carry + self._pool.dropped
+        grid = f"{frame.cols} x {frame.rows}" if frame is not None else "-"
+        if self._config.performance.adaptive_resolution and self._adaptive.scale < 1.0:
+            grid += f" (scaled to {self._adaptive.scale * 100:.0f}%)"
+        return [
+            ("Render FPS", f"{self._stats.render_fps:.1f}"),
+            ("Source FPS", f"{info.fps:.2f}" if info is not None and info.fps > 0 else "-"),
+            ("Process time", f"{self._stats.process_ms:.1f} ms/frame"),
+            ("Dropped frames", str(dropped)),
+            ("Backend", f"CPU (NumPy), {self._pool.threads} thread(s)"),
+            ("Decoder", self._decoder_text()),
+            ("Character grid", grid),
+        ]
+
+    def _decoder_text(self) -> str:
+        if self.player.info is None:
+            return "-"
+        if self.player.hw_decoder:
+            return f"hardware ({self.player.hw_decoder})"
+        if self._config.performance.hardware_decode:
+            return "software (hardware decoding did not start)"
+        return "software"
+
     def _render_current(self, log_timing: bool = True) -> None:
         if self._image is None:
             return
         height, width, _ = self._image.shape
         started = time.perf_counter()
-        try:
-            frame = render_image(self._image, self._config.render, self.video_view.cell_aspect)
-        except CharsetError as exc:
-            log.exception("Unusable custom character set")
-            QMessageBox.warning(
-                self, "Invalid character set", f"{exc}\nUsing the Extended set instead."
-            )
-            self._config.render = replace(self._config.render, charset="extended")
-            frame = render_image(self._image, self._config.render, self.video_view.cell_aspect)
+        glyphs = self._glyphs()
+        frame = render_image(
+            self._image, self._config.render, self.video_view.cell_aspect, glyphs=glyphs
+        )
         if log_timing:
             log.debug(
                 "Rendered %dx%d image to %dx%d glyphs in %.1f ms",

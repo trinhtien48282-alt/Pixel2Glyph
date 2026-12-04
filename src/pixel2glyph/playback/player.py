@@ -45,6 +45,10 @@ class VideoPlayer(QObject):
     present, pulls the clock toward the device position. A frame later than the
     clock is dropped in favour of the newest due frame; an early frame waits.
     Audio plays only at 1x; at any other speed the video plays silently.
+
+    ``lead`` (seconds) makes frames come due that much early, so a frame that
+    takes ``lead`` to render is on screen at its time. ``dropped`` counts frames
+    skipped because a newer one was already due.
     """
 
     frame_ready = Signal(object)
@@ -71,6 +75,11 @@ class VideoPlayer(QObject):
         self._volume = 1.0
         self._muted = False
         self._audio_failed = False
+        self._lead = 0.0
+        self._dropped = 0
+        self._buffer = 6
+        self._hardware = False
+        self._hw_decoder: str | None = None
         self._timer = QTimer(self)
         self._timer.setInterval(_TICK_MS)
         self._timer.timeout.connect(self._tick)
@@ -89,6 +98,33 @@ class VideoPlayer(QObject):
     def duration(self) -> float | None:
         """Length in seconds, or None when unknown or nothing is open."""
         return self.info.duration if self.info is not None else None
+
+    @property
+    def lead(self) -> float:
+        """Seconds by which frames are released early (render latency compensation)."""
+        return self._lead
+
+    @lead.setter
+    def lead(self, seconds: float) -> None:
+        self._lead = max(0.0, seconds)
+
+    @property
+    def dropped(self) -> int:
+        """Frames skipped since the file was opened because a newer one was due."""
+        return self._dropped
+
+    @property
+    def hw_decoder(self) -> str | None:
+        """Hardware device decoding the current video, or None when decoding is in software."""
+        return self._hw_decoder
+
+    def set_buffer(self, frames: int) -> None:
+        """Decoded frames the decoder may queue. Applies from the next play or seek."""
+        self._buffer = max(1, frames)
+
+    def set_hardware(self, enabled: bool) -> None:
+        """Ask for hardware decoding (software is the fallback). Applies from the next play or seek."""
+        self._hardware = enabled
 
     @property
     def position(self) -> float:
@@ -111,6 +147,8 @@ class VideoPlayer(QObject):
         self.info = info
         self._path = Path(path)
         self._audio_failed = False
+        self._dropped = 0
+        self._hw_decoder = None
         return info
 
     def close(self) -> None:
@@ -227,13 +265,14 @@ class VideoPlayer(QObject):
             return
         self._teardown()
         try:
-            decoder = VideoDecoder(self._path)
+            decoder = VideoDecoder(self._path, hw=self._hardware)
         except MediaError as exc:
             log.exception("Could not reopen %s", self._path)
             self._set_state(PlayerState.STOPPED)
             self.failed.emit(str(exc))
             return
-        self._worker = DecodeWorker(decoder, start=at)
+        self._hw_decoder = decoder.info.hw_decoder
+        self._worker = DecodeWorker(decoder, start=at, buffer=self._buffer)
         self._worker.start()
         self._shown = False
         self._position = at
@@ -315,9 +354,11 @@ class VideoPlayer(QObject):
                 self._pending = item
                 if not self._clock.running:  # first frame: start the clock here
                     self._clock.start(item.time)
-            if self._pending.time > self._clock.time():
+            if self._pending.time > self._clock.time() + self._lead:
                 break  # early: wait
-            due, self._pending = self._pending, None  # late frames are replaced by newer ones
+            if due is not None:
+                self._dropped += 1  # a newer due frame replaces it
+            due, self._pending = self._pending, None
         if due is not None:
             self._show(due)
         if end is not None:

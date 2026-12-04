@@ -8,11 +8,11 @@ Update this section at the end of every phase.
 
 | Item | Status |
 |---|---|
-| Current phase | Phase 4: Playback and Audio (implemented, awaiting verification) |
-| Completed phases | 0, 1, 2, 3 |
-| In-progress phases | 4 |
-| Upcoming phases | 5, 6, 7, 8, 9 |
-| Latest release | none tagged yet (v0.1.0, v0.2.0 and v0.3.0 are ready to tag) |
+| Current phase | Phase 5: Performance Optimization (implemented, awaiting verification) |
+| Completed phases | 0, 1, 2, 3, 4 |
+| In-progress phases | 5 |
+| Upcoming phases | 6, 7, 8, 9 |
+| Latest release | none tagged yet (v0.1.0, v0.2.0 and v0.3.0 and v0.4.0 are ready to tag) |
 
 | Phase | Release | Status |
 |---|---|---|
@@ -20,7 +20,7 @@ Update this section at the end of every phase.
 | 1 ASCII rendering engine | v0.1.0 | [x] |
 | 2 Rendering settings | v0.2.0 | [x] |
 | 3 Video decoding | v0.3.0 | [x] |
-| 4 Playback and audio | v0.4.0 | [ ] |
+| 4 Playback and audio | v0.4.0 | [x] |
 | 5 Performance | v0.5.0 | [ ] |
 | 6 Effects and presets | v0.6.0 | [ ] |
 | 7 Export | v0.7.0 | [ ] |
@@ -262,13 +262,13 @@ Parallel opportunities (no architecture compromise):
 
 **Tasks**
 - [ ] Benchmark script: render time per grid preset on synthetic frames. Commit results.
-- [ ] Render worker pool; configurable thread count; ordered frame delivery.
-- [ ] Bounded frame buffer (configurable size).
-- [ ] Frame skipping tied to the audio clock.
-- [ ] Adaptive resolution (lowers grid when processing exceeds frame budget; restores when headroom returns).
-- [ ] Hardware decoding via PyAV when available; automatic fallback; UI reports the real state.
-- [ ] GPU spike: document the result. Implement only if a genuine backend works; otherwise mark unsupported.
-- [ ] Performance panel: render FPS, source FPS, ms per frame, dropped frames, backend, grid size.
+- [x] Render worker pool; configurable thread count; ordered frame delivery.
+- [x] Bounded frame buffer (configurable size).
+- [x] Frame skipping tied to the audio clock.
+- [x] Adaptive resolution (lowers grid when processing exceeds frame budget; restores when headroom returns).
+- [x] Hardware decoding via PyAV when available; automatic fallback; UI reports the real state.
+- [x] GPU spike: document the result. Implement only if a genuine backend works; otherwise mark unsupported.
+- [x] Performance panel: render FPS, source FPS, ms per frame, dropped frames, backend, grid size.
 
 **Technical considerations.** NumPy releases the GIL in many operations; verify scaling with a thread-count benchmark. Qt painting stays on the GUI thread.
 
@@ -284,6 +284,8 @@ Parallel opportunities (no architecture compromise):
 **Testing.** Queue bounds test; adaptive-resolution controller unit test with simulated timings; thread shutdown test.
 
 **Deliverables.** Pipeline, stats panel, benchmark report, documented GPU decision.
+
+**As built.** `core/render_pool.py`: RenderPool, one in-flight render per thread, a refused frame is dropped and counted, results delivered in order, results of old settings or media discarded. `core/perf.py`: PerformanceSettings (max threads, frame buffer, adaptive resolution, hardware decoding; saved in the config), FrameGate (FPS cap, never above the source rate), AdaptiveScale, PerfStats, StallProbe. `core/pipeline.py`: `scale` and precomputed `glyphs` parameters. `core/decoder.py`: optional hardware decoding, confirmed by decoding a real frame, software fallback, `VideoInfo.hw_decoder`. `playback/player.py`: `lead` (frames released early to cover render time), dropped-frame count, buffer and hardware options. `gui/performance_dialog.py` (View > Performance): settings and live statistics, including a GUI stall probe. `scripts/benchmark.py` writes `docs/BENCHMARK.md`. `docs/PERFORMANCE.md` holds the design and the GPU decision: no GPU backend, decided without a hardware spike. Open items: run the benchmark and commit its report; measure memory over a 10 minute run and GUI stalls by hand; hardware decoding is untested on real hardware. Acceptance criteria stay unticked until then.
 
 ## Phase 6: Effects and Presets
 

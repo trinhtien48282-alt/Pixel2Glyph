@@ -2,7 +2,8 @@
 
 Recovery rules: a file that is not valid JSON or not a JSON object is moved to
 ``config.json.bak`` and defaults are used. A value with the wrong type or an
-out-of-range render setting falls back to its default. Unknown keys are ignored. Startup never fails on bad settings.
+out-of-range render or performance setting falls back to its default. Unknown
+keys are ignored. Startup never fails on bad settings.
 """
 
 from __future__ import annotations
@@ -15,12 +16,14 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from pixel2glyph.core.perf import PerformanceSettings
 from pixel2glyph.core.settings import RenderSettings
 from pixel2glyph.utils.platform import config_dir
 
 log = logging.getLogger(__name__)
 
 CONFIG_FILE_NAME = "config.json"
+_NESTED = {"render": RenderSettings, "performance": PerformanceSettings}
 
 
 @dataclass
@@ -33,6 +36,7 @@ class AppConfig:
     window_height: int = 700
     last_media_dir: str = ""
     render: RenderSettings = field(default_factory=RenderSettings)
+    performance: PerformanceSettings = field(default_factory=PerformanceSettings)
 
 
 def default_config_path() -> Path:
@@ -87,11 +91,11 @@ def _from_mapping(raw: dict[str, Any]) -> AppConfig:
         if item.name not in raw:
             continue
         value = raw[item.name]
-        if item.name == "render":
+        if item.name in _NESTED:
             if isinstance(value, dict):
-                values["render"] = RenderSettings.from_mapping(value)
+                values[item.name] = _NESTED[item.name].from_mapping(value)
             else:
-                log.warning("Invalid setting 'render'=%r; using defaults", value)
+                log.warning("Invalid setting %r=%r; using defaults", item.name, value)
             continue
         expected = type(getattr(defaults, item.name))
         if type(value) is expected:

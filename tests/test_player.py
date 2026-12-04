@@ -24,7 +24,7 @@ IMAGE = np.zeros((2, 2, 3), dtype=np.uint8)
 
 
 class FakeDecoder:
-    def __init__(self, path):
+    def __init__(self, path, hw=False):
         self.info = INFO
 
     def close(self):
@@ -224,3 +224,46 @@ def test_state_changes_are_signalled_once_each(env):
     assert states == [
         PlayerState.PLAYING, PlayerState.PAUSED, PlayerState.PLAYING, PlayerState.STOPPED,
     ]
+
+
+def test_dropped_frames_are_counted(env):
+    env.player.play()
+    env.tick()
+    env.tick(0.35)  # 0.1, 0.2 dropped; 0.3 shown
+    assert env.player.dropped == 2
+
+
+def test_lead_releases_frames_early(env):
+    env.player.lead = 0.08
+    env.player.play()
+    env.tick()
+    env.tick(0.35)  # due up to 0.43: 0.4 is shown, 0.1 to 0.3 are dropped
+    assert env.frames == [0.0, 0.4]
+    assert env.player.dropped == 3
+
+
+def test_negative_lead_is_clamped(env):
+    env.player.lead = -1.0
+    assert env.player.lead == 0.0
+
+
+def test_buffer_and_hardware_options_reach_the_decoder(env, monkeypatch):
+    seen = {}
+
+    class SpyDecoder(FakeDecoder):
+        def __init__(self, path, hw=False):
+            seen["hw"] = hw
+            super().__init__(path)
+
+    class SpyWorker(FakeWorker):
+        def __init__(self, decoder, start=0.0, buffer=6):
+            seen["buffer"] = buffer
+            super().__init__(decoder, start, buffer)
+
+    monkeypatch.setattr(player_module, "VideoDecoder", SpyDecoder)
+    monkeypatch.setattr(player_module, "DecodeWorker", SpyWorker)
+    env.player.set_buffer(11)
+    env.player.set_hardware(True)
+    env.player.play()
+    assert seen == {"hw": True, "buffer": 11}
+    assert env.player.hw_decoder is None  # the fake decoder reports software
